@@ -126,11 +126,14 @@ export interface LineLayer extends BaseLayer {
   orientation: 'horizontal' | 'vertical';
 }
 
+export type TableTotalMode = 'auto' | 'custom' | 'sum';
+
 export interface TableItem {
   id: string;
   name: string;
   qty: number;
   price: number;
+  priceNA?: boolean;
 }
 
 export interface TableLayer extends BaseLayer {
@@ -142,6 +145,9 @@ export interface TableLayer extends BaseLayer {
   showDivider: boolean;
   showTotals: boolean;
   taxRate: number; // percent e.g. 8
+  priceNA?: boolean; // table-wide "all prices N/A"
+  totalMode?: TableTotalMode;
+  customTotal?: number;
   items: TableItem[];
 }
 

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -31,11 +31,18 @@ import type {
   QrLayer,
   ShapeLayer,
   TableLayer,
+  TableTotalMode,
   TextLayer,
   UnitType,
 } from '../types/editor';
 import { FONT_OPTIONS } from '../types/editor';
-import { inToUnit, makeId, roundTo, unitToIn } from '../utils/units';
+import { inToUnit, makeId, MM_PER_INCH, roundTo, unitToIn } from '../utils/units';
+import { computeTableTotals } from '../utils/tableTotals';
+import {
+  clampPaperSizeIn,
+  findMatchingPreset,
+  PAPER_PRESETS,
+} from '../data/paperPresets';
 
 interface PropertiesPanelProps {
   doc: DocumentConfig;
@@ -61,8 +68,46 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onDistribute,
 }) => {
   const replaceImgRef = useRef<HTMLInputElement>(null);
+  const customWidthInputRef = useRef<HTMLInputElement>(null);
   const selectedLayers = layers.filter((l) => selectedIds.includes(l.id));
   const layer = selectedLayers.length === 1 ? selectedLayers[0] : null;
+
+  const [sizeUnit, setSizeUnit] = useState<'in' | 'mm'>(doc.unit === 'mm' ? 'mm' : 'in');
+  const [customW, setCustomW] = useState<string>(doc.widthIn.toFixed(2));
+  const [customH, setCustomH] = useState<string>(doc.heightIn.toFixed(2));
+
+  useEffect(() => {
+    if (sizeUnit === 'mm') {
+      setCustomW((doc.widthIn * MM_PER_INCH).toFixed(1));
+      setCustomH((doc.heightIn * MM_PER_INCH).toFixed(1));
+    } else {
+      setCustomW(Number(doc.widthIn.toFixed(3)).toString());
+      setCustomH(Number(doc.heightIn.toFixed(3)).toString());
+    }
+  }, [doc.widthIn, doc.heightIn, sizeUnit]);
+
+  const matchedPreset = findMatchingPreset(doc.widthIn, doc.heightIn);
+
+  const commitCustomSize = () => {
+    const rawW = Number(customW);
+    const rawH = Number(customH);
+    const wIn = sizeUnit === 'mm' ? rawW / MM_PER_INCH : rawW;
+    const hIn = sizeUnit === 'mm' ? rawH / MM_PER_INCH : rawH;
+    const clamped = clampPaperSizeIn(wIn, hIn);
+    if (sizeUnit === 'mm') {
+      setCustomW((clamped.widthIn * MM_PER_INCH).toFixed(1));
+      setCustomH((clamped.heightIn * MM_PER_INCH).toFixed(1));
+    } else {
+      setCustomW(Number(clamped.widthIn.toFixed(3)).toString());
+      setCustomH(Number(clamped.heightIn.toFixed(3)).toString());
+    }
+    if (
+      Math.abs(clamped.widthIn - doc.widthIn) > 0.0005 ||
+      Math.abs(clamped.heightIn - doc.heightIn) > 0.0005
+    ) {
+      onUpdateDoc(clamped);
+    }
+  };
 
   const handleReplaceImage = (file: File) => {
     if (!layer || layer.type !== 'image') return;
@@ -96,65 +141,112 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         {/* DOCUMENT SETTINGS (when nothing selected) */}
         {selectedLayers.length === 0 && (
           <>
-            <div className="space-y-1.5">
-              <div className={labelCls}>Page Presets</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  { label: '3" × 4" POS', w: 3, h: 4 },
-                  { label: '4" × 3" Land', w: 4, h: 3 },
-                  { label: '3" × 6" Rcpt', w: 3, h: 6 },
-                  { label: '2.25" × 4"', w: 2.25, h: 4 },
-                ].map((p) => (
+            <div className="space-y-2">
+              <label className="space-y-1 block">
+                <span className={labelCls}>Paper Size</span>
+                <select
+                  value={matchedPreset ? matchedPreset.id : 'custom'}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (id === 'custom') {
+                      window.requestAnimationFrame(() => customWidthInputRef.current?.focus());
+                      return;
+                    }
+                    const preset = PAPER_PRESETS.find((p) => p.id === id);
+                    if (preset) {
+                      onUpdateDoc({ widthIn: preset.widthIn, heightIn: preset.heightIn });
+                    }
+                  }}
+                  className={inputCls}
+                >
+                  {PAPER_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom Size</option>
+                </select>
+              </label>
+
+              <div className="bg-[#1a1a1f] border border-[#2f2f37] rounded p-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className={labelCls}>Custom Size</span>
+                  <div className="flex rounded bg-[#141418] border border-[#36363e] p-0.5">
+                    {(['in', 'mm'] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setSizeUnit(u)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition ${
+                          sizeUnit === u
+                            ? 'bg-blue-600 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-zinc-400">Width ({sizeUnit})</span>
+                    <input
+                      ref={customWidthInputRef}
+                      type="number"
+                      step={sizeUnit === 'mm' ? 1 : 0.1}
+                      min={sizeUnit === 'mm' ? 12.7 : 0.5}
+                      max={sizeUnit === 'mm' ? 304.8 : 12}
+                      value={customW}
+                      onChange={(e) => setCustomW(e.target.value)}
+                      onBlur={commitCustomSize}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitCustomSize();
+                      }}
+                      className={`${inputCls} font-mono`}
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-zinc-400">Height ({sizeUnit})</span>
+                    <input
+                      type="number"
+                      step={sizeUnit === 'mm' ? 1 : 0.1}
+                      min={sizeUnit === 'mm' ? 12.7 : 0.5}
+                      max={sizeUnit === 'mm' ? 609.6 : 24}
+                      value={customH}
+                      onChange={(e) => setCustomH(e.target.value)}
+                      onBlur={commitCustomSize}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitCustomSize();
+                      }}
+                      className={`${inputCls} font-mono`}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono text-zinc-500">
+                    {sizeUnit === 'mm'
+                      ? `${doc.widthIn.toFixed(2)}" × ${doc.heightIn.toFixed(2)}"`
+                      : `${(doc.widthIn * MM_PER_INCH).toFixed(1)} × ${(doc.heightIn * MM_PER_INCH).toFixed(1)} mm`}
+                  </span>
                   <button
-                    key={p.label}
-                    onClick={() => onUpdateDoc({ widthIn: p.w, heightIn: p.h })}
-                    className={`py-1.5 px-2 rounded border text-[11px] font-medium transition ${
-                      Math.abs(doc.widthIn - p.w) < 0.01 && Math.abs(doc.heightIn - p.h) < 0.01
-                        ? 'bg-blue-600/20 border-blue-500 text-blue-300'
-                        : 'bg-[#252529] border-[#36363e] text-zinc-300 hover:border-zinc-500'
-                    }`}
+                    type="button"
+                    onClick={commitCustomSize}
+                    className="px-2 py-0.5 rounded bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/60 text-blue-300 text-[10px] font-semibold transition cursor-pointer"
                   >
-                    {p.label}
+                    Apply
                   </button>
-                ))}
+                </div>
               </div>
+
               <button
                 onClick={() => onUpdateDoc({ widthIn: doc.heightIn, heightIn: doc.widthIn })}
                 className="w-full py-1 rounded bg-[#252529] hover:bg-[#2f2f35] border border-[#36363e] text-zinc-300 flex items-center justify-center gap-1.5 text-[11px]"
               >
                 <RotateCw className="w-3 h-3" /> Swap Orientation
               </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className={labelCls}>Width (in)</span>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={1}
-                  max={8}
-                  value={doc.widthIn}
-                  onChange={(e) =>
-                    onUpdateDoc({ widthIn: Math.max(1, Math.min(8, Number(e.target.value) || 3)) })
-                  }
-                  className={inputCls}
-                />
-              </label>
-              <label className="space-y-1">
-                <span className={labelCls}>Height (in)</span>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={1}
-                  max={14}
-                  value={doc.heightIn}
-                  onChange={(e) =>
-                    onUpdateDoc({ heightIn: Math.max(1, Math.min(14, Number(e.target.value) || 4)) })
-                  }
-                  className={inputCls}
-                />
-              </label>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1041,6 +1133,13 @@ const TableInspector: React.FC<{
     onChange({ items });
   };
 
+  const toggleItemPriceNA = (id: string) => {
+    const items = layer.items.map((it) =>
+      it.id === id ? { ...it, priceNA: !it.priceNA } : it
+    );
+    onChange({ items });
+  };
+
   return (
     <div className="space-y-2.5 pt-2 border-t border-[#323238]">
       <div className="flex items-center justify-between">
@@ -1097,7 +1196,7 @@ const TableInspector: React.FC<{
         </label>
       </div>
 
-      <div className="flex gap-3 text-[10.5px] text-zinc-300">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-zinc-300">
         <label className="flex items-center gap-1">
           <input
             type="checkbox"
@@ -1125,44 +1224,138 @@ const TableInspector: React.FC<{
           />
           Lines
         </label>
+        <label className="flex items-center gap-1" title="Display N/A for all prices and totals">
+          <input
+            type="checkbox"
+            checked={Boolean(layer.priceNA)}
+            onChange={(e) => onChange({ priceNA: e.target.checked })}
+            className="accent-amber-500"
+          />
+          <span className={layer.priceNA ? 'text-amber-300 font-medium' : ''}>Price N/A</span>
+        </label>
       </div>
 
-      <div className="space-y-1.5">
-        {layer.items.map((item) => (
-          <div key={item.id} className="grid grid-cols-[1fr_38px_52px_20px] gap-1 items-center">
-            <input
-              type="text"
-              value={item.name}
-              onChange={(e) => updateItem(item.id, 'name', e.target.value)}
-              className="bg-[#18181b] border border-[#36363e] rounded px-1.5 py-1 text-[10.5px] text-zinc-100 outline-none"
-              placeholder="Item"
-            />
-            <input
-              type="number"
-              min={1}
-              value={item.qty}
-              onChange={(e) => updateItem(item.id, 'qty', e.target.value)}
-              className="bg-[#18181b] border border-[#36363e] rounded px-1 py-1 text-[10.5px] font-mono text-zinc-100 outline-none text-center"
-              title="Qty"
-            />
-            <input
-              type="number"
-              step={0.01}
-              min={0}
-              value={item.price}
-              onChange={(e) => updateItem(item.id, 'price', e.target.value)}
-              className="bg-[#18181b] border border-[#36363e] rounded px-1 py-1 text-[10.5px] font-mono text-zinc-100 outline-none text-right"
-              title="Unit Price"
-            />
-            <button
-              onClick={() => onChange({ items: layer.items.filter((i) => i.id !== item.id) })}
-              className="p-0.5 text-zinc-500 hover:text-rose-400 flex items-center justify-center"
-              title="Remove row"
+      {layer.showTotals && (
+        <div className="space-y-1.5 bg-[#1a1a1f] border border-[#2f2f37] rounded p-2">
+          <label className="space-y-1 block">
+            <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-medium">
+              Total Display
+            </span>
+            <select
+              value={layer.totalMode ?? 'auto'}
+              onChange={(e) => {
+                const nextMode = e.target.value as TableTotalMode;
+                if (nextMode === 'custom' && layer.customTotal === undefined) {
+                  onChange({
+                    totalMode: nextMode,
+                    customTotal: computeTableTotals(layer).rawTotal,
+                  });
+                } else {
+                  onChange({ totalMode: nextMode });
+                }
+              }}
+              className={inputCls}
             >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        ))}
+              <option value="auto">Auto (N/A if all N/A)</option>
+              <option value="custom">Custom Total</option>
+              <option value="sum">Sum Prices (keep Total)</option>
+            </select>
+          </label>
+          {(layer.totalMode ?? 'auto') === 'custom' && (
+            <label className="flex items-center bg-[#18181b] border border-[#36363e] focus-within:border-blue-500 rounded px-2 py-1 gap-1.5">
+              <span className="text-[10.5px] font-mono text-zinc-400">{layer.currency}</span>
+              <input
+                type="number"
+                step={0.01}
+                min={0}
+                value={layer.customTotal ?? 0}
+                onChange={(e) => onChange({ customTotal: Number(e.target.value) || 0 })}
+                className="w-full min-w-0 bg-transparent text-[11px] font-mono text-zinc-100 outline-none text-right"
+                placeholder="0.00"
+                title="Custom total amount"
+              />
+            </label>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-1.5">
+        {layer.items.map((item) => {
+          const isNA = Boolean(layer.priceNA || item.priceNA);
+          return (
+            <div
+              key={item.id}
+              className="bg-[#1a1a1f] border border-[#2f2f37] rounded p-1.5 space-y-1"
+            >
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={item.name}
+                  onChange={(e) => updateItem(item.id, 'name', e.target.value)}
+                  className="flex-1 min-w-0 bg-[#18181b] border border-[#36363e] focus:border-blue-500 rounded px-1.5 py-1 text-[10.5px] text-zinc-100 outline-none"
+                  placeholder="Item name"
+                />
+                <button
+                  onClick={() => onChange({ items: layer.items.filter((i) => i.id !== item.id) })}
+                  className="p-1 text-zinc-500 hover:text-rose-400 flex items-center justify-center shrink-0"
+                  title="Remove row"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label className="flex items-center gap-1 w-16 shrink-0">
+                  <span className="text-[9.5px] uppercase text-zinc-500">Qty</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={item.qty}
+                    onChange={(e) => updateItem(item.id, 'qty', e.target.value)}
+                    className="w-full min-w-0 bg-[#18181b] border border-[#36363e] focus:border-blue-500 rounded px-1 py-0.5 text-[10.5px] font-mono text-zinc-100 outline-none text-center"
+                    title="Qty"
+                  />
+                </label>
+                <label className="flex items-center gap-1 flex-1 min-w-0">
+                  <span className="text-[9.5px] uppercase text-zinc-500">Price</span>
+                  <input
+                    type={isNA ? 'text' : 'number'}
+                    step={0.01}
+                    min={0}
+                    disabled={isNA}
+                    value={isNA ? 'N/A' : item.price}
+                    placeholder="N/A"
+                    onChange={(e) => updateItem(item.id, 'price', e.target.value)}
+                    className={`w-full min-w-0 bg-[#18181b] border border-[#36363e] focus:border-blue-500 rounded px-1.5 py-0.5 text-[10.5px] font-mono outline-none text-right ${
+                      isNA ? 'text-amber-300/80 opacity-65 cursor-not-allowed' : 'text-zinc-100'
+                    }`}
+                    title="Unit Price"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={Boolean(layer.priceNA)}
+                  onClick={() => toggleItemPriceNA(item.id)}
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 transition ${
+                    layer.priceNA
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300/70 opacity-60 cursor-not-allowed'
+                      : item.priceNA
+                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 hover:bg-amber-500/30'
+                        : 'bg-[#252529] border-[#36363e] text-zinc-400 hover:text-zinc-200 hover:border-zinc-500'
+                  }`}
+                  title={
+                    layer.priceNA
+                      ? 'Table-wide Price N/A is enabled'
+                      : item.priceNA
+                        ? 'Restore numeric price'
+                        : 'Set this item price to N/A'
+                  }
+                >
+                  N/A
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

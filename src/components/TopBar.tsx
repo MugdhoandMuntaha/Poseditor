@@ -20,6 +20,12 @@ import {
 } from 'lucide-react';
 import type { DitherMode, DocumentConfig, PosTemplate, ThermalPreviewSettings } from '../types/editor';
 import { POS_TEMPLATES } from '../data/templates';
+import {
+  clampPaperSizeIn,
+  findMatchingPreset,
+  PAPER_PRESETS,
+} from '../data/paperPresets';
+import { MM_PER_INCH } from '../utils/units';
 
 interface TopBarProps {
   doc: DocumentConfig;
@@ -63,6 +69,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenPrint,
 }) => {
   const [openMenu, setOpenMenu] = useState<'templates' | 'size' | 'thermal' | 'export' | null>(null);
+  const [sizeUnit, setSizeUnit] = useState<'in' | 'mm'>(doc.unit === 'mm' ? 'mm' : 'in');
+  const [customW, setCustomW] = useState<string>(doc.widthIn.toFixed(2));
+  const [customH, setCustomH] = useState<string>(doc.heightIn.toFixed(2));
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -75,8 +84,54 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => window.removeEventListener('mousedown', handleClick);
   }, []);
 
+  useEffect(() => {
+    if (openMenu === 'size') {
+      setSizeUnit(doc.unit === 'mm' ? 'mm' : 'in');
+    }
+  }, [openMenu, doc.unit]);
+
+  useEffect(() => {
+    if (sizeUnit === 'mm') {
+      setCustomW((doc.widthIn * MM_PER_INCH).toFixed(1));
+      setCustomH((doc.heightIn * MM_PER_INCH).toFixed(1));
+    } else {
+      setCustomW(Number(doc.widthIn.toFixed(3)).toString());
+      setCustomH(Number(doc.heightIn.toFixed(3)).toString());
+    }
+  }, [doc.widthIn, doc.heightIn, sizeUnit, openMenu]);
+
   const toggleOrientation = () => {
     onUpdateDoc({ widthIn: doc.heightIn, heightIn: doc.widthIn });
+  };
+
+  const matchedPreset = findMatchingPreset(doc.widthIn, doc.heightIn);
+
+  const parsedCustomW = Number(customW);
+  const parsedCustomH = Number(customH);
+  const customValid =
+    Number.isFinite(parsedCustomW) &&
+    Number.isFinite(parsedCustomH) &&
+    parsedCustomW > 0 &&
+    parsedCustomH > 0;
+  const previewWIn = customValid
+    ? sizeUnit === 'mm'
+      ? parsedCustomW / MM_PER_INCH
+      : parsedCustomW
+    : doc.widthIn;
+  const previewHIn = customValid
+    ? sizeUnit === 'mm'
+      ? parsedCustomH / MM_PER_INCH
+      : parsedCustomH
+    : doc.heightIn;
+
+  const applyCustomSize = () => {
+    const rawW = Number(customW);
+    const rawH = Number(customH);
+    const wIn = sizeUnit === 'mm' ? rawW / MM_PER_INCH : rawW;
+    const hIn = sizeUnit === 'mm' ? rawH / MM_PER_INCH : rawH;
+    const clamped = clampPaperSizeIn(wIn, hIn);
+    onUpdateDoc(clamped);
+    setOpenMenu(null);
   };
 
   return (
@@ -112,7 +167,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Page size & DPI"
           >
             <span>
-              {doc.widthIn.toFixed(2)}"×{doc.heightIn.toFixed(2)}"
+              {doc.unit === 'mm'
+                ? `${(doc.widthIn * MM_PER_INCH).toFixed(0)}×${(doc.heightIn * MM_PER_INCH).toFixed(0)}mm`
+                : `${doc.widthIn.toFixed(2)}"×${doc.heightIn.toFixed(2)}"`}
             </span>
             <span className="text-zinc-500">·</span>
             <span className="text-blue-400">{doc.dpi}</span>
@@ -120,9 +177,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           {openMenu === 'size' && (
-            <div className="absolute left-0 top-9 w-64 bg-[#232328] border border-[#3a3a42] rounded-lg shadow-2xl p-3 z-50 space-y-2.5">
+            <div className="absolute left-0 top-9 w-72 bg-[#232328] border border-[#3a3a42] rounded-lg shadow-2xl p-3 z-50 space-y-2.5">
               <div className="text-[11px] font-semibold text-zinc-300 flex items-center justify-between">
-                <span>Page Setup</span>
+                <div className="flex items-center gap-1.5">
+                  <span>Page Setup</span>
+                  {!matchedPreset && (
+                    <span className="px-1.5 py-0.5 rounded bg-blue-600/20 border border-blue-500/40 text-[9.5px] font-mono text-blue-300">
+                      Custom
+                    </span>
+                  )}
+                </div>
                 <button
                   onClick={toggleOrientation}
                   className="text-[10px] text-blue-400 hover:text-blue-300 flex items-center gap-1"
@@ -131,30 +195,98 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  { label: '3"×4" Portrait', w: 3, h: 4 },
-                  { label: '4"×3" Landscape', w: 4, h: 3 },
-                  { label: '3"×6" Long Rcpt', w: 3, h: 6 },
-                  { label: '2.25"×4" Narrow', w: 2.25, h: 4 },
-                ].map((preset) => (
+                {PAPER_PRESETS.map((preset) => (
                   <button
-                    key={preset.label}
+                    key={preset.id}
                     onClick={() => {
-                      onUpdateDoc({ widthIn: preset.w, heightIn: preset.h });
+                      onUpdateDoc({ widthIn: preset.widthIn, heightIn: preset.heightIn });
                       setOpenMenu(null);
                     }}
                     className={`px-2 py-1.5 rounded text-[11px] border text-left transition ${
-                      Math.abs(doc.widthIn - preset.w) < 0.01 &&
-                      Math.abs(doc.heightIn - preset.h) < 0.01
+                      matchedPreset?.id === preset.id
                         ? 'bg-blue-600/20 border-blue-500 text-blue-300'
                         : 'bg-[#2c2c32] border-[#3a3a42] text-zinc-300 hover:border-zinc-500'
                     }`}
                   >
-                    {preset.label}
+                    {preset.shortLabel}
                   </button>
                 ))}
               </div>
-              <div className="flex items-center justify-between pt-1 border-t border-[#323238]">
+
+              {/* Custom Paper Size Section */}
+              <div className="pt-2 border-t border-[#323238] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Custom Paper Size
+                  </span>
+                  <div className="flex rounded bg-[#18181b] border border-[#3a3a42] p-0.5">
+                    {(['in', 'mm'] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setSizeUnit(u)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition ${
+                          sizeUnit === u
+                            ? 'bg-blue-600 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-zinc-400">Width ({sizeUnit})</span>
+                    <input
+                      type="number"
+                      step={sizeUnit === 'mm' ? 1 : 0.1}
+                      min={sizeUnit === 'mm' ? 12.7 : 0.5}
+                      max={sizeUnit === 'mm' ? 304.8 : 12}
+                      value={customW}
+                      onChange={(e) => setCustomW(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') applyCustomSize();
+                      }}
+                      className="w-full bg-[#18181b] border border-[#3a3a42] focus:border-blue-500 rounded px-2 py-1 text-[11px] font-mono text-zinc-100 outline-none"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-zinc-400">Height ({sizeUnit})</span>
+                    <input
+                      type="number"
+                      step={sizeUnit === 'mm' ? 1 : 0.1}
+                      min={sizeUnit === 'mm' ? 12.7 : 0.5}
+                      max={sizeUnit === 'mm' ? 609.6 : 24}
+                      value={customH}
+                      onChange={(e) => setCustomH(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') applyCustomSize();
+                      }}
+                      className="w-full bg-[#18181b] border border-[#3a3a42] focus:border-blue-500 rounded px-2 py-1 text-[11px] font-mono text-zinc-100 outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono text-zinc-500">
+                    {sizeUnit === 'mm'
+                      ? `${previewWIn.toFixed(2)}" × ${previewHIn.toFixed(2)}"`
+                      : `${(previewWIn * MM_PER_INCH).toFixed(1)} × ${(previewHIn * MM_PER_INCH).toFixed(1)} mm`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={applyCustomSize}
+                    className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10.5px] font-semibold transition cursor-pointer"
+                  >
+                    Apply Size
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1.5 border-t border-[#323238]">
                 <span className="text-[11px] text-zinc-400">Thermal DPI</span>
                 <div className="flex gap-1">
                   {([203, 300] as const).map((dpi) => (

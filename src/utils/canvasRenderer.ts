@@ -13,6 +13,7 @@ import type {
 import { ptToCanvasPx } from './units';
 import { applyImageAdjustmentsAndDither } from './dither';
 import { generateBarcodeDataUrl, generateQrDataUrl } from './codeGenerators';
+import { computeTableTotals } from './tableTotals';
 
 export interface RenderOptions {
   dpi?: number;
@@ -75,6 +76,62 @@ function wrapTextLines(
         current = test;
       } else {
         lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines.length ? lines : [''];
+}
+
+function wrapTextWithBreakWord(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const paragraphs = (text || '').split('\n');
+  const lines: string[] = [];
+  const safeMaxW = Math.max(1, maxWidth);
+
+  const breakLongWord = (word: string): string[] => {
+    const chunks: string[] = [];
+    let part = '';
+    for (const ch of word) {
+      const next = part + ch;
+      if (ctx.measureText(next).width <= safeMaxW || !part) {
+        part = next;
+      } else {
+        chunks.push(part);
+        part = ch;
+      }
+    }
+    if (part) chunks.push(part);
+    return chunks.length ? chunks : [''];
+  };
+
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    const words = para.split(' ');
+    let current = '';
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word;
+      if (ctx.measureText(test).width <= safeMaxW) {
+        current = test;
+      } else if (ctx.measureText(word).width > safeMaxW) {
+        if (current) {
+          lines.push(current);
+          current = '';
+        }
+        const parts = breakLongWord(word);
+        for (let p = 0; p < parts.length - 1; p++) {
+          lines.push(parts[p]);
+        }
+        current = parts[parts.length - 1];
+      } else {
+        if (current) lines.push(current);
         current = word;
       }
     }
@@ -382,27 +439,22 @@ function drawTableLayer(
     }
   }
 
-  let subtotal = 0;
   ctx.font = `500 ${fontSize}px ${layer.fontFamily}`;
   for (const item of layer.items) {
+    const isItemNA = Boolean(layer.priceNA || item.priceNA);
     const amt = (Number(item.qty) || 0) * (Number(item.price) || 0);
-    subtotal += amt;
 
     ctx.textAlign = 'left';
-    const maxNameW = w * 0.53;
-    let displayName = item.name || 'Item';
-    while (displayName.length > 1 && ctx.measureText(displayName).width > maxNameW) {
-      displayName = displayName.slice(0, -1);
+    const maxNameW = w * 0.56 - ptToCanvasPx(3, dpi);
+    const nameLines = wrapTextWithBreakWord(ctx, item.name || 'Item', maxNameW);
+    for (let i = 0; i < nameLines.length; i++) {
+      ctx.fillText(nameLines[i], left, y + i * lineH);
     }
-    if (displayName !== (item.name || 'Item') && displayName.length > 2) {
-      displayName = displayName.slice(0, -1) + '…';
-    }
-    ctx.fillText(displayName, left, y);
 
     ctx.textAlign = 'right';
     ctx.fillText(`${item.qty}`, colQtyX + w * 0.08, y);
-    ctx.fillText(`${layer.currency}${amt.toFixed(2)}`, colPriceX, y);
-    y += lineH;
+    ctx.fillText(isItemNA ? 'N/A' : `${layer.currency}${amt.toFixed(2)}`, colPriceX, y);
+    y += Math.max(1, nameLines.length) * lineH;
   }
 
   if (layer.showTotals) {
@@ -417,21 +469,20 @@ function drawTableLayer(
       y += fontSize * 0.45;
     }
 
-    const tax = subtotal * ((Number(layer.taxRate) || 0) / 100);
-    const total = subtotal + tax;
+    const { subtotalText, taxText, totalText } = computeTableTotals(layer);
 
     ctx.font = `500 ${smallSize}px ${layer.fontFamily}`;
     ctx.textAlign = 'left';
     ctx.fillText('Subtotal', left, y);
     ctx.textAlign = 'right';
-    ctx.fillText(`${layer.currency}${subtotal.toFixed(2)}`, colPriceX, y);
+    ctx.fillText(subtotalText, colPriceX, y);
     y += lineH * 0.92;
 
     if (layer.taxRate > 0) {
       ctx.textAlign = 'left';
       ctx.fillText(`Tax (${layer.taxRate}%)`, left, y);
       ctx.textAlign = 'right';
-      ctx.fillText(`${layer.currency}${tax.toFixed(2)}`, colPriceX, y);
+      ctx.fillText(taxText, colPriceX, y);
       y += lineH * 0.95;
     }
 
@@ -446,7 +497,7 @@ function drawTableLayer(
     ctx.textAlign = 'left';
     ctx.fillText('TOTAL', left, y);
     ctx.textAlign = 'right';
-    ctx.fillText(`${layer.currency}${total.toFixed(2)}`, colPriceX, y);
+    ctx.fillText(totalText, colPriceX, y);
   }
 
   ctx.restore();

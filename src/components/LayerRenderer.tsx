@@ -12,6 +12,7 @@ import type {
 import { inToScreenPx, ptToScreenPx } from '../utils/units';
 import { generateBarcodeDataUrl, generateQrDataUrl } from '../utils/codeGenerators';
 import { applyImageAdjustmentsAndDither } from '../utils/dither';
+import { computeTableTotals } from '../utils/tableTotals';
 
 const BarcodeVisual: React.FC<{ layer: BarcodeLayer; zoom: number }> = ({ layer, zoom }) => {
   const result = useMemo(() => {
@@ -245,12 +246,7 @@ const LineVisual: React.FC<{ layer: LineLayer; zoom: number }> = ({ layer, zoom 
 
 const TableVisual: React.FC<{ layer: TableLayer; zoom: number }> = ({ layer, zoom }) => {
   const fs = ptToScreenPx(layer.fontSizePt, zoom);
-  const subtotal = layer.items.reduce(
-    (sum, item) => sum + (Number(item.qty) || 0) * (Number(item.price) || 0),
-    0
-  );
-  const tax = subtotal * ((Number(layer.taxRate) || 0) / 100);
-  const total = subtotal + tax;
+  const { subtotalText, taxText, totalText } = computeTableTotals(layer);
 
   return (
     <div
@@ -273,32 +269,32 @@ const TableVisual: React.FC<{ layer: TableLayer; zoom: number }> = ({ layer, zoo
           <span className="w-[28%] text-right">AMT</span>
         </div>
       )}
-      {layer.items.map((item) => (
-        <div key={item.id} className="flex items-baseline font-medium">
-          <span className="flex-1 truncate pr-1">{item.name}</span>
-          <span className="w-[16%] text-right tabular-nums">{item.qty}</span>
-          <span className="w-[28%] text-right tabular-nums">
-            {layer.currency}
-            {((Number(item.qty) || 0) * (Number(item.price) || 0)).toFixed(2)}
-          </span>
-        </div>
-      ))}
+      {layer.items.map((item) => {
+        const isItemNA = Boolean(layer.priceNA || item.priceNA);
+        return (
+          <div key={item.id} className="flex items-start font-medium">
+            <span className="flex-1 min-w-0 pr-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {item.name}
+            </span>
+            <span className="w-[16%] shrink-0 text-right tabular-nums">{item.qty}</span>
+            <span className="w-[28%] shrink-0 text-right tabular-nums">
+              {isItemNA
+                ? 'N/A'
+                : `${layer.currency}${((Number(item.qty) || 0) * (Number(item.price) || 0)).toFixed(2)}`}
+            </span>
+          </div>
+        );
+      })}
       {layer.showTotals && (
         <div className={layer.showDivider ? 'border-t border-dashed border-black mt-1 pt-1' : 'mt-1'}>
           <div className="flex justify-between" style={{ fontSize: `${fs * 0.92}px` }}>
             <span>Subtotal</span>
-            <span className="tabular-nums">
-              {layer.currency}
-              {subtotal.toFixed(2)}
-            </span>
+            <span className="tabular-nums">{subtotalText}</span>
           </div>
           {layer.taxRate > 0 && (
             <div className="flex justify-between" style={{ fontSize: `${fs * 0.92}px` }}>
               <span>Tax ({layer.taxRate}%)</span>
-              <span className="tabular-nums">
-                {layer.currency}
-                {tax.toFixed(2)}
-              </span>
+              <span className="tabular-nums">{taxText}</span>
             </div>
           )}
           <div
@@ -306,10 +302,7 @@ const TableVisual: React.FC<{ layer: TableLayer; zoom: number }> = ({ layer, zoo
             style={{ fontSize: `${fs * 1.18}px`, borderTopWidth: `${Math.max(1, ptToScreenPx(1.2, zoom))}px` }}
           >
             <span>TOTAL</span>
-            <span className="tabular-nums">
-              {layer.currency}
-              {total.toFixed(2)}
-            </span>
+            <span className="tabular-nums">{totalText}</span>
           </div>
         </div>
       )}
